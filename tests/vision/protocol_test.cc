@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "check.h"
@@ -23,28 +24,32 @@ int main() {
     return sv;
   };
 
-  // One frame of each kind, empty and fat payloads, read back at the far end.
+  // One frame of each kind, empty and fat payloads, read back at the far end. The 1 MiB body frame
+  // is larger than the socket buffer, so the send cannot finish before anything is read: it goes
+  // from a thread while the receiver drains, the way a real body frame moves to a real daemon.
   {
     auto sv = pair_of();
     vision::Connection a(sv[0]), b(sv[1]);
     const std::vector<uint8_t> image(1 << 20, 0xA5);  // a body frame's worth of bytes
     a.send(vision::kHelloReq, 1, {});
-    a.send(vision::kBodyReq, 2, image);
-    a.send_json(vision::kEncodeReq, 3, {{"min_pixels", 1024}, {"max_pixels", 1u << 24}});
+    a.send_json(vision::kEncodeReq, 2, {{"min_pixels", 1024}, {"max_pixels", 1u << 24}});
+    std::thread body_sender([&a, &image] { a.send(vision::kBodyReq, 3, image); });
     vision::Frame f;
     CHECK(b.recv(f));
     CHECK_EQ(int(f.kind), int(vision::kHelloReq));
     CHECK_EQ(f.seq, 1u);
     CHECK(f.payload.empty());
     CHECK(b.recv(f));
-    CHECK_EQ(int(f.kind), int(vision::kBodyReq));
-    CHECK_EQ(f.seq, 2u);
-    CHECK(f.payload == image);
-    CHECK(b.recv(f));
     CHECK_EQ(int(f.kind), int(vision::kEncodeReq));
+    CHECK_EQ(f.seq, 2u);
     const auto j = f.json();
     CHECK_EQ(j.at("min_pixels").get<uint32_t>(), 1024u);
     CHECK_EQ(j.at("max_pixels").get<uint32_t>(), 1u << 24);
+    CHECK(b.recv(f));
+    CHECK_EQ(int(f.kind), int(vision::kBodyReq));
+    CHECK_EQ(f.seq, 3u);
+    CHECK(f.payload == image);
+    body_sender.join();
     a.close();
     CHECK(!b.recv(f));  // a clean close at a frame boundary, not an error
   }
