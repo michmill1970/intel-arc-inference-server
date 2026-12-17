@@ -99,7 +99,7 @@ int main(int argc, char** argv) {
 
     // The lifecycle of a daemon named by its socket path: greet it, leave it alone.
     {
-      vision::Sidecar s = vision::Sidecar::open({.socket = sock_a});
+      vision::Sidecar s = vision::Sidecar::open({.socket = sock_a, .device = {}, .binary = {}});
       CHECK(s.pid() == -1);   // not ours: the object neither stops it nor removes its socket
       CHECK(s.handshake().encoder.name == "fake");
     }
@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
     pid_t spawned_pid = -1;
     std::string spawned_socket;
     {
-      vision::Sidecar s = vision::Sidecar::open({.socket = "on", .binary = daemon});
+      vision::Sidecar s = vision::Sidecar::open({.socket = "on", .device = {}, .binary = daemon});
       spawned_pid = s.pid();
       spawned_socket = s.socket();
       live_daemon = spawned_pid;
