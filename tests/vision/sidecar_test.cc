@@ -3,6 +3,7 @@
 // daemon's refusals, and the two recovery paths (a client that said bye and a daemon that died).
 // argv[1] is the daemon binary ($<TARGET_FILE:b70-visiond>).
 #include <sys/wait.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -30,14 +31,27 @@ std::vector<char*> cstrings(const std::vector<std::string>& v) {
   return out;
 }
 
+// The one live background daemon, so a CHECK that exits mid-test still leaves no survivor behind.
+pid_t live_daemon = -1;
+
 pid_t spawn_background(const std::vector<std::string>& args) {
   const pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
+    // Drop the test's stdout/stderr before exec: ctest captures the test through a pipe, and a
+    // daemon that inherits that pipe's write end keeps it open after the test exits, so ctest waits
+    // forever for an EOF only the (now-orphaned) daemon could deliver. The daemon's words are not
+    // what the test asserts - the client's answers are - so /dev/null is the right sink.
+    const int null_fd = ::open("/dev/null", O_RDWR);
+    CHECK(null_fd >= 0);
+    CHECK(::dup2(null_fd, STDOUT_FILENO) >= 0);
+    CHECK(::dup2(null_fd, STDERR_FILENO) >= 0);
+    if (null_fd > STDERR_FILENO) ::close(null_fd);
     auto argv = cstrings(args);
     execv(argv[0], argv.data());
     std::_Exit(127);
   }
+  live_daemon = pid;
   return pid;
 }
 
@@ -86,6 +100,20 @@ std::unique_ptr<vision::SidecarClient> connect_ready(const std::string& path) {
   std::exit(1);
 }
 
+// The same patience for a restarted daemon greeting through an existing client.
+void reconnect_ready(vision::SidecarClient& client) {
+  for (int try_no = 0; try_no < 100; ++try_no) {
+    try {
+      client.reconnect();
+      return;
+    } catch (const std::system_error&) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  std::fprintf(stderr, "the restarted daemon never came up\n");
+  std::exit(1);
+}
+
 std::span<const uint8_t> bytes_of(const std::string& s) {
   return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
 }
@@ -94,6 +122,10 @@ std::span<const uint8_t> bytes_of(const std::string& s) {
 
 int main(int argc, char** argv) {
   CHECK(argc == 2);
+  // A daemon outliving the test would hold the socket; kill whatever is live if we leave early.
+  std::atexit([] {
+    if (live_daemon > 0) kill(live_daemon, SIGKILL);
+  });
   const std::string binary = argv[1];
   const std::string sock = std::string("/tmp/b70-visiond-test-") + std::to_string(::getpid()) + ".sock";
 
@@ -184,12 +216,13 @@ int main(int argc, char** argv) {
   }
   CHECK(threw);
   daemon = spawn_background({binary, "--socket", sock, "--fake"});
-  client->reconnect();
+  reconnect_ready(*client);
   CHECK(client->encode(bytes_of(image)).features == r1.features);
   client->bye();
   // The last daemon goes with SIGTERM, like any supervised process.
   CHECK(kill(daemon, SIGTERM) == 0);
   CHECK(waitpid(daemon, &dstat, 0) == daemon);
+  live_daemon = -1;  // reaped: nothing left for the atexit hook to kill
   CHECK(WIFSIGNALED(dstat) && WTERMSIG(dstat) == SIGTERM);
 
   std::printf("vision_sidecar_test ok\n");
