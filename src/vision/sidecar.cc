@@ -48,7 +48,7 @@ Sidecar Sidecar::open(const SidecarSpec& spec) {
                                "' - build/install it, or name a daemon already listening by its socket path");
     s.path_ = "/tmp/b70-visiond-" + std::to_string(::getpid()) + ".sock";
     std::vector<std::string> args{binary, "--socket", s.path_};
-    if (spec.device) args += {"--device", std::to_string(*spec.device)};
+    if (spec.device) args.insert(args.end(), {"--device", std::to_string(*spec.device)});
     s.child_ = spawn_daemon(args);
     try {
       // Greet once it binds: taking the card can take seconds (the driver's own init under load), but
