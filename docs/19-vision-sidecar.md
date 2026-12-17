@@ -27,9 +27,24 @@ Three things follow from the separation, none of them available in-process:
 ## Running it
 
 ```
+b70-serve <model> --vision-sidecar on                       # the server starts and owns the daemon
 b70-visiond --socket /run/iais/vision.sock [--device N] [--fake]
-b70-serve <model> ...            # and, once the server side lands, --vision-sidecar <the same path>
+b70-serve <model> --vision-sidecar /run/iais/vision.sock    # or connect to a daemon someone else started
 ```
+
+`--vision-sidecar on` runs the `b70-visiond` beside the `b70-serve` binary on a socket of the
+server's own (`/tmp/b70-visiond-<pid>.sock`), before the model loads, so a daemon that cannot seat
+names itself in seconds; the greeting line names the card the daemon holds and the encoder behind
+it. The daemon is the server's child: it takes the server's stdout/stderr and dies with it (SIGTERM,
+waited for, its socket file removed). A `--vision-sidecar PATH` daemon is nobody's child: `b70-serve`
+greets it or refuses to start naming the socket, and leaves it running when the server stops -
+restarting it is the launcher's job. `--vision-device N` passes the daemon its `--device`.
+
+The child never inherits `ZE_AFFINITY_MASK`: the driver filters the card enumeration per process, so
+an inherited mask would silently decide which card the daemon calls device 0, and `--device` could no
+longer seat the sidecar on a card of its own. Every other environment the child keeps as is.
+`vision_spawn_test` pins both halves: what the spawned child's environment must not contain, and
+that a real spawned daemon reports a real card in the greeting.
 
 `--device` counts the cards in the daemon's own process (default 0); an index past the visible count
 is refused at startup, naming the count: `--device 5: GPU index 5 out of range (1 visible)`.
@@ -82,11 +97,17 @@ tower - the 27-block ViT and its patch merger over `model.visual.*` - takes the 
 behind the same `Encoder` interface and the same socket; nothing in the framing, the daemon or the
 client changes when it does.
 
+The server side has landed up to the socket, not past it: `--vision-sidecar` starts, greets and owns
+the daemon exactly as above, but nothing in the request path has crossed it yet - an image request is
+refused with the same words as a server that has no sidecar at all, until the tower's feature rows
+reach the prompt walk. Text serving is identical with or without the flag (the startup line is all
+that changes), which is what the serving regression measures.
+
 ## Failure semantics
 
 | event | text process | sidecar |
 |---|---|---|
-| sidecar not up at startup | refuses to start with the socket named - the load order is the launcher's | - |
+| sidecar not up at startup | `--vision-sidecar on`: it is started and greeted here; a PATH is greeted or refused - starting that daemon first is the launcher's | - |
 | sidecar dies mid-run | text requests are untouched; image requests fail, naming the loss, until `reconnect()` succeeds | a new daemon replaces its socket file and answers |
 | image refused (undecodable, past the pixel bounds, later: past `max_tokens`) | the request fails with the daemon's own words | the connection and the cache stay intact |
 | protocol fault on one connection | that client reconnects | logged, dropped; other clients unaffected |

@@ -69,6 +69,11 @@ if(TARGET b70-serve)
   target_link_libraries(b70-serve PRIVATE b70_inkling2_runtime)
 endif()
 
+# b70-serve runs the vision sidecar (--vision-sidecar, docs/19-vision-sidecar.md): the client and the spawn rules.
+if(TARGET b70-serve)
+  target_link_libraries(b70-serve PRIVATE b70_vision)
+endif()
+
 # Static reflection (P2996 + P3394 annotations, cli/flags.h): each binary's flags are one struct.
 target_compile_options(b70-decode PRIVATE -freflection)
 if(TARGET b70-serve)

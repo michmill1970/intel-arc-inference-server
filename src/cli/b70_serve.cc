@@ -68,6 +68,7 @@
 #include "runtime/tp_plan.h"
 #include "runtime/verify_attn.h"   // the 64-row list's per-depth cap (the startup line)
 #include "runtime/vram_bars.h"
+#include "vision/sidecar.h"   // --vision-sidecar
 #include "cli/tp_dflash.h"
 #include "cli/tp_pair.h"
 #include "runtime/dflash/tp_dflash_drafter.h"
@@ -320,6 +321,17 @@ struct Flags {
                  "card). The first load writes them; a later load of the same checkpoint and layout reads\n"
                  "them instead of repacking (tp 70 -> 42 s). Off without it; other models load without it.")]]
   std::string weights_cache;
+  [[=Help("on|PATH", "the vision encoder in a process of its own (b70-visiond): on starts it beside\n"
+                "this binary on a socket of this server's own and greets it; PATH connects to a daemon\n"
+                "already listening there. The startup line names the card the daemon holds and the\n"
+                "encoder behind it. Nothing in the text path asks the sidecar anything yet - image\n"
+                "requests are refused until its feature rows reach the prompt walk - so text serving\n"
+                "is identical with or without it.")]]
+  std::string vision_sidecar;
+  [[=Help("N", "--vision-sidecar on: the card the daemon seats itself on, counted in its own\n"
+               "process's view of the cards (the text process's ZE_AFFINITY_MASK never reaches\n"
+               "the daemon).")]]
+  Arg<uint32_t> vision_device;
   [[=Section("\n  Still being measured (they go when their numbers decide):\n"),
     =Help("bf16|int8", "the KV cache's form; int8 halves it.", "bf16")]]
   std::string kv_cache;   // empty: runtime::default_kv_cache()
@@ -2129,6 +2141,10 @@ int run(int argc, char** argv) {
   server::Options options;
   options.host = f.host;
   if (f.port > 65535) throw std::runtime_error("--port is out of range");
+  if (f.vision_device.given && f.vision_sidecar != "on")
+    throw std::runtime_error(
+        "--vision-device belongs to a sidecar started here (--vision-sidecar on); a daemon named by its socket path "
+        "picked its card when it started");
   options.port = static_cast<int>(f.port);
   options.log_requests_dir = f.log_requests;
   options.prefix_split_last = f.prefix_split_last;
@@ -2251,6 +2267,20 @@ int run(int argc, char** argv) {
       std::print(stderr, "session record: recording to {} ({:d} sessions, {:.1f} MB)\n", recorder.dir(),
                  recorder.sessions(), recorder.recording_bytes() / 1e6);
     }
+  }
+  // The vision encoder's own process (docs/19-vision-sidecar.md): started before any engine loads, so a
+  // daemon that cannot seat (a --vision-device past the visible cards) names itself in seconds, not
+  // after the minutes a model takes. The local outlives every dispatch below it, and its daemon goes
+  // with this process.
+  std::optional<vision::Sidecar> sidecar;
+  if (!f.vision_sidecar.empty()) {
+    vision::SidecarSpec spec;
+    spec.socket = f.vision_sidecar;
+    if (f.vision_device.given) spec.device = f.vision_device.value;
+    sidecar.emplace(vision::Sidecar::open(spec));
+    const vision::Handshake& h = sidecar->handshake();
+    std::print(stderr, "b70-serve: vision sidecar on {}: card '{}' is its device {} ({:.1f} GB), encoder '{}' speaks protocol {}\n",
+               sidecar->socket(), h.device_name, h.device_index, double(h.vram_bytes) / 1e9, h.encoder.name, h.protocol);
   }
   // d1-Omni-2B answers at slot rows in one pass: its own route, none of the chat server's.
   if (cli::d1::is_d1(path)) {
