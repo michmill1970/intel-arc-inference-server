@@ -7,6 +7,7 @@
 // Today the daemon answers with the deterministic stand-in encoder: the socket, the handshake and
 // the request loop are the product, and the device-side vision tower takes their place behind the
 // same interface. --fake keeps Level Zero out entirely (host tests, machines with no card).
+#include <charconv>
 #include <cstdint>
 #include <print>
 #include <stdexcept>
@@ -44,10 +45,11 @@ int main(int argc, char** argv) {
         o.socket_path = need_value("--socket");
       } else if (arg == "--device") {
         const std::string v = need_value("--device");
-        size_t used = 0;
-        const unsigned long n = std::stoul(v, &used);
-        if (used != v.size() || v.empty()) throw std::runtime_error("--device: not a number: " + v);
-        o.device = static_cast<uint32_t>(n);
+        uint32_t n = 0;
+        const auto parsed = std::from_chars(v.data(), v.data() + v.size(), n);
+        if (parsed.ec != std::errc() || parsed.ptr != v.data() + v.size())
+          throw std::runtime_error("--device: not a number: " + v);  // from_chars: no throw, reports the reason
+        o.device = n;
       } else if (arg == "--fake") {
         o.fake = true;
       } else {
