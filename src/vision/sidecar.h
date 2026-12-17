@@ -46,7 +46,7 @@ class Sidecar {
   ~Sidecar();   // ours: SIGTERM, reap, and its socket file removed (a killed daemon leaves it)
 
   const SidecarClient& client() const { return *client_; }
-  const Handshake& handshake() const { return client_->handshake(); }
+  Handshake handshake() const { return client_->handshake(); }
   const std::string& socket() const { return path_; }
   pid_t pid() const { return child_; }   // -1: the daemon is not ours
 

@@ -2278,7 +2278,7 @@ int run(int argc, char** argv) {
     spec.socket = f.vision_sidecar;
     if (f.vision_device.given) spec.device = f.vision_device.value;
     sidecar.emplace(vision::Sidecar::open(spec));
-    const vision::Handshake& h = sidecar->handshake();
+    const vision::Handshake h = sidecar->handshake();
     std::print(stderr, "b70-serve: vision sidecar on {}: card '{}' is its device {} ({:.1f} GB), encoder '{}' speaks protocol {}\n",
                sidecar->socket(), h.device_name, h.device_index, double(h.vram_bytes) / 1e9, h.encoder.name, h.protocol);
   }

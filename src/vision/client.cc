@@ -54,12 +54,19 @@ void SidecarClient::greet() {
                              std::to_string(kProtocol));
 }
 
+Handshake SidecarClient::handshake() const {
+  std::lock_guard<std::mutex> lock(mu_);
+  return hello_;
+}
+
 void SidecarClient::reconnect() {
+  std::lock_guard<std::mutex> lock(mu_);
   conn_ = std::make_unique<Connection>(Connection::connect_to(path_));
   greet();
 }
 
 EncodeResult SidecarClient::encode(std::span<const uint8_t> image, uint32_t min_pixels, uint32_t max_pixels) {
+  std::lock_guard<std::mutex> lock(mu_);
   if (!conn_) throw std::runtime_error("vision: the sidecar connection is closed; reconnect() first");
   const uint32_t seq = ++seq_;
   conn_->send_json(kEncodeReq, seq, {{"min_pixels", min_pixels}, {"max_pixels", max_pixels}});
@@ -89,6 +96,7 @@ EncodeResult SidecarClient::encode(std::span<const uint8_t> image, uint32_t min_
 }
 
 bool SidecarClient::ping() {
+  std::lock_guard<std::mutex> lock(mu_);
   if (!conn_) return false;
   try {
     conn_->send(kPing, ++seq_, {});
@@ -101,6 +109,7 @@ bool SidecarClient::ping() {
 }
 
 void SidecarClient::bye() {
+  std::lock_guard<std::mutex> lock(mu_);
   if (!conn_) return;
   try {
     conn_->send(kBye, ++seq_, {});

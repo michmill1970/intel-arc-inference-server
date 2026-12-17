@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -187,6 +188,32 @@ int main(int argc, char** argv) {
   for (int i = 0; i < 8; ++i) client->encode(bytes_of("image " + std::to_string(i)));
   CHECK(!client->encode(bytes_of(image)).cache_hit);
   CHECK(client->ping());
+
+  // Several server threads share one client: the round trips serialise, so the daemon's one stream
+  // never sees interleaved frames. Without the client's lock this fails - two encodes answer each
+  // other's frames and the sequence checks throw.
+  {
+    constexpr int kThreads = 4, kEach = 6;
+    std::vector<vision::EncodeResult> golden;
+    for (int i = 0; i < kEach; ++i) golden.push_back(client->encode(bytes_of("thread image " + std::to_string(i))));
+    std::atomic<int> bad{0};
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+      workers.emplace_back([&] {
+        try {
+          for (int i = 0; i < kEach; ++i) {
+            const auto r = client->encode(bytes_of("thread image " + std::to_string(i)));
+            if (r.digest != golden[i].digest || r.features != golden[i].features) ++bad;
+          }
+          if (!client->ping()) ++bad;
+        } catch (const std::exception&) {
+          ++bad;
+        }
+      });
+    }
+    for (auto& w : workers) w.join();
+    CHECK_EQ(bad.load(), 0);
+  }
 
   // A client that is done says bye; the daemon keeps listening, and reconnecting greets it afresh.
   client->bye();

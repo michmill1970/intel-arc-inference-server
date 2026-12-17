@@ -59,7 +59,9 @@ connect from then on. A socket file left by a dead daemon is replaced at bind.
 
 One blocking `AF_UNIX` `SOCK_STREAM` per client; the daemon serves clients one at a time, the way
 `b70-serve` runs its own request loop - the tower encodes one image at a time anyway, so a queue
-between two images would only move the wait. Every frame is a 16-byte header (magic `BV1`, kind,
+between two images would only move the wait. The text process matches that: `SidecarClient` holds a
+lock over each round trip, so the server's concurrent HTTP threads share the one connection and
+wait for the card here rather than in front of it. Every frame is a 16-byte header (magic `BV1`, kind,
 flags, sequence, payload length - all little-endian) and a payload. Control payloads are JSON; body
 payloads are raw bytes. A payload past 1 GiB is refused by the receiver before it allocates: bf16
 feature rows for a 1080p image are about 10 MB, three orders below the cap.

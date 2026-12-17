@@ -1,11 +1,12 @@
 #pragma once
 // The text process's side of the sidecar (docs/19-vision-sidecar.md): a connection to one
-// b70-visiond, its handshake held, and encode() calls carried across. One thread drives a client at
-// a time - the sidecar encodes one image at a time anyway, and the server that uses this will already
-// have its requests serialised on the way in.
+// b70-visiond, its handshake held, and encode() calls carried across. Thread-safe for a server that
+// encodes on its HTTP threads: one round trip owns the connection at a time, and the queueing is
+// honest for one tower on one card - encodes wait here exactly as they would wait on the card.
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,7 @@ class SidecarClient {
   explicit SidecarClient(const std::string& socket_path);
   ~SidecarClient();
 
-  const Handshake& handshake() const { return hello_; }
+  Handshake handshake() const;  // a copy: reconnect() rewrites the greeting while a reader may read it
 
   // One image's features. `image`: the encoded bytes; min/max_pixels bound the resized area.
   // A daemon-side refusal (an image the encoder rejects) throws with the daemon's own words; a
@@ -46,9 +47,10 @@ class SidecarClient {
   void bye();
 
  private:
-  void greet();
+  void greet();  // mu_ held (the constructor calls it unshared, so it needs none)
 
   std::string path_;
+  mutable std::mutex mu_;  // held by every round trip and by the handshake read
   std::unique_ptr<Connection> conn_;
   Handshake hello_;
   uint32_t seq_ = 0;
