@@ -107,10 +107,16 @@ void VisionDaemon::serve(int fd) {
   for (;;) {
     if (!conn.recv(f)) return;  // the client hung up cleanly
     switch (f.kind) {
-      case kHelloReq:
+      case kHelloReq: {
+        const auto req = f.json();
+        if (req.value("protocol", 0u) != kProtocol) {
+          conn.send_json(kHelloRes, f.seq, {{"error", "the daemon speaks protocol " + std::to_string(kProtocol) +
+                                                      ", this client speaks " + std::to_string(req.value("protocol", 0u))}});
+          break;  // the client hangs up on the mismatch; no greet, so no request is served
+        }
         conn.send_json(kHelloRes, f.seq, hello);
         greeted = true;
-        break;
+      } break;
       case kPing:
         conn.send(kPong, f.seq, {});
         break;

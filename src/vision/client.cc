@@ -35,10 +35,12 @@ SidecarClient::SidecarClient(const std::string& socket_path) : path_(socket_path
 SidecarClient::~SidecarClient() = default;
 
 void SidecarClient::greet() {
-  conn_->send_json(kHelloReq, ++seq_, nlohmann::json::object());
+  conn_->send_json(kHelloReq, ++seq_, {{"protocol", kProtocol}});
   Frame f;
   if (!conn_->recv(f) || f.kind != kHelloRes) throw ProtocolError("vision: no hello from the sidecar");
   const auto j = f.json();
+  if (j.contains("error"))
+    throw std::runtime_error("vision: the sidecar refused the handshake: " + j.at("error").get<std::string>());
   hello_.protocol = j.at("protocol").get<uint32_t>();
   hello_.device_index = j.at("device").at("index").get<uint32_t>();
   hello_.device_name = j.at("device").at("name").get<std::string>();

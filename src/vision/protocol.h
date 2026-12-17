@@ -25,7 +25,7 @@ inline constexpr uint32_t kFrameMagic = 0x00315642u;
 inline constexpr uint32_t kMaxPayload = 1u << 30;
 
 enum Kind : uint8_t {
-  kHelloReq = 1,   // -> {}
+  kHelloReq = 1,   // -> {protocol}: each end refuses the other's if the number differs
   kHelloRes = 2,   // <- {protocol, device, encoder} (client.cc's Handshake)
   kEncodeReq = 3,  // -> {min_pixels, max_pixels}; the image follows in a kBodyReq frame
   kBodyReq = 4,    // -> raw encoded-image bytes

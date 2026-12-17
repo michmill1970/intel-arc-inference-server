@@ -51,7 +51,7 @@ feature rows for a 1080p image are about 10 MB, three orders below the cap.
 
 | kind | direction | payload |
 |---|---|---|
-| `kHelloReq` | client -> | `{}` |
+| `kHelloReq` | client -> | `{protocol}` |
 | `kHelloRes` | <- daemon | `{protocol, device: {index, name, vram_bytes}, encoder: {name, hidden, merge, max_tokens}}` |
 | `kEncodeReq` | client -> | `{min_pixels, max_pixels}`; the image bytes follow in a `kBodyReq` frame of the same sequence |
 | `kBodyReq` | client -> | the encoded image (JPEG, PNG - whatever the decoder accepts) |
@@ -60,8 +60,9 @@ feature rows for a 1080p image are about 10 MB, three orders below the cap.
 | `kPing` / `kPong` | both ways | empty; liveness, answered with the request's sequence |
 | `kBye` | client -> | hang up; the daemon keeps listening |
 
-The handshake's `protocol` is 1, and a client that sees any other number hangs up before sending a
-pixel. `hidden` and `merge` are what the text process needs to lay a prompt around an image: a
+The handshake's `protocol` is 1 and each end refuses the other's number if it differs - the daemon
+answers such a greeting with `{error}` alone and serves nothing on that connection - so a version
+mismatch fails at the greeting, before a pixel travels. `hidden` and `merge` are what the text process needs to lay a prompt around an image: a
 `grid_t x grid_h x grid_w` patch grid yields `grid_t*grid_h*grid_w / merge^2` feature rows of
 `hidden` bf16 columns. The `digest` is the sha256 of the bytes the daemon received: its own
 feature-cache key, and the value the text process keys its prefix cache on, so a chat history that
