@@ -224,6 +224,7 @@ int main(int argc, char** argv) {
   CHECK(waitpid(daemon, &dstat, 0) == daemon);
   live_daemon = -1;  // reaped: nothing left for the atexit hook to kill
   CHECK(WIFSIGNALED(dstat) && WTERMSIG(dstat) == SIGTERM);
+  unlink(sock.c_str());   // a signal-killed daemon cannot remove its socket file; do not leave it in /tmp
 
   std::printf("vision_sidecar_test ok\n");
   return 0;
