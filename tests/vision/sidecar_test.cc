@@ -30,7 +30,7 @@ std::vector<char*> cstrings(const std::vector<std::string>& v) {
   return out;
 }
 
-pid_t spawn_background(const std::string& binary, const std::vector<std::string>& args) {
+pid_t spawn_background(const std::vector<std::string>& args) {
   const pid_t pid = fork();
   CHECK(pid >= 0);
   if (pid == 0) {
@@ -47,7 +47,7 @@ struct Run {
 };
 
 // The daemon to completion with its output collected - the refusals exit by themselves.
-Run run_to_end(const std::string& binary, const std::vector<std::string>& args) {
+Run run_to_end(const std::vector<std::string>& args) {
   int fds[2];
   CHECK(pipe(fds) == 0);
   const pid_t pid = fork();
@@ -99,17 +99,17 @@ int main(int argc, char** argv) {
 
   // Refusals, before any socket is needed.
   {
-    Run r = run_to_end(binary, {binary, "--fake"});
+    Run r = run_to_end({binary, "--fake"});
     CHECK_EQ(r.code, 1);
     CHECK(r.out.find("--socket PATH is required") != std::string::npos);
   }
   {
-    Run r = run_to_end(binary, {binary, "--device", "x", "--socket", sock});
+    Run r = run_to_end({binary, "--device", "x", "--socket", sock});
     CHECK_EQ(r.code, 1);
     CHECK(r.out.find("--device: not a number: x") != std::string::npos);
   }
   {
-    Run r = run_to_end(binary, {binary, "--nope", "--socket", sock});
+    Run r = run_to_end({binary, "--nope", "--socket", sock});
     CHECK_EQ(r.code, 1);
     CHECK(r.out.find("unknown flag --nope") != std::string::npos);
   }
@@ -117,7 +117,7 @@ int main(int argc, char** argv) {
   // (a machine without one has no card numbers to get wrong; the same line prints its driver error).
   try {
     const uint32_t n = l0::Context::gpu_count();
-    Run r = run_to_end(binary, {binary, "--socket", sock, "--device", std::to_string(n + 99)});
+    Run r = run_to_end({binary, "--socket", sock, "--device", std::to_string(n + 99)});
     CHECK_EQ(r.code, 1);
     CHECK(r.out.find("--device " + std::to_string(n + 99)) != std::string::npos);
     CHECK(r.out.find("out of range") != std::string::npos);
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
   }
 
   // The happy path against the stand-in encoder.
-  pid_t daemon = spawn_background(binary, {binary, "--socket", sock, "--fake"});
+  pid_t daemon = spawn_background({binary, "--socket", sock, "--fake"});
   auto client = connect_ready(sock);
   CHECK_EQ(client->handshake().protocol, vision::kProtocol);
   CHECK_EQ(client->handshake().device_name, std::string("fake"));
@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
     threw = true;
   }
   CHECK(threw);
-  daemon = spawn_background(binary, {binary, "--socket", sock, "--fake"});
+  daemon = spawn_background({binary, "--socket", sock, "--fake"});
   client->reconnect();
   CHECK(client->encode(bytes_of(image)).features == r1.features);
   client->bye();
