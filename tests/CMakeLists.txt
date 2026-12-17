@@ -5397,6 +5397,21 @@ set_tests_properties(cpu_expert_q4_test PROPERTIES LABELS cpu TIMEOUT 600)
 add_test(NAME served_bench_test COMMAND python3 ${CMAKE_SOURCE_DIR}/tools/bench/test_served_bench.py)
 add_test(NAME readme_cells_test COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/docs/test_readme_cells.py)
 
+# The vision sidecar (docs/19-vision-sidecar.md): the framing on a socketpair, and the whole daemon
+# round trip over a spawned b70-visiond - --fake, so no card. The daemon's device-handshake check
+# inside vision_sidecar_test runs only where a Level Zero driver answers, and skips itself naming it
+# where none does.
+add_executable(vision_protocol_test vision/protocol_test.cc)
+target_include_directories(vision_protocol_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(vision_protocol_test PRIVATE b70_vision)
+add_test(NAME vision_protocol_test COMMAND vision_protocol_test)
+
+add_executable(vision_sidecar_test vision/sidecar_test.cc)
+target_include_directories(vision_sidecar_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests)
+target_link_libraries(vision_sidecar_test PRIVATE b70_vision)
+add_dependencies(vision_sidecar_test b70-visiond)
+add_test(NAME vision_sidecar_test COMMAND vision_sidecar_test $<TARGET_FILE:b70-visiond>)
+
 # Host tests: the tests that pass on a machine with no GPU and no B70_DATA, from a build with B70_DEVICE_KERNELS=OFF
 # (no device binary exists there). They carry the `host` label, and the `host_tests` target builds what they run:
 #   cmake -S . -B build -DB70_DEVICE_KERNELS=OFF && cmake --build build --target host_tests && ctest --test-dir build -L host
@@ -5451,7 +5466,7 @@ set(B70_HOST_TESTS
   tap_mean_test template_inkling2_test template_kolibri_test toolcall_inkling2_test toolcall_kolibri_test
   toolcall_test tp_crossing_protocol_test tp_desc_test tp_plan_test tp_protocol_test tp_shapes_test tp_slice_test
   tp_wire_bf16_test trained_context_test update_check_test variant_names_test verify_attn_test verify_m8_names_test
-  vram_bars_test
+  vram_bars_test vision_protocol_test vision_sidecar_test
   dflash_variant_names_test dspark_names_test flash_next_dflash_names_test inkling2_dflash_names_test
   qwen38_tp_names_test qwen4_moe_dflash_names_test qwen4exp_mtp_names_test qwen4exp_pf_variant_names_test)
 set(host_targets)
@@ -5467,7 +5482,7 @@ foreach(t IN LISTS B70_HOST_TESTS)
   endif()
 endforeach()
 # What the tests named otherwise run: the cli_* tests drive the shipped binaries, template_<model>_test template_test.
-list(APPEND host_targets b70-decode b70-serve)
+list(APPEND host_targets b70-decode b70-serve b70-visiond)
 if(TARGET template_test)
   list(APPEND host_targets template_test)
 endif()

@@ -24,6 +24,12 @@ get_property(PF_KERNELS DIRECTORY ${CMAKE_SOURCE_DIR}/src/kernels/prefill
              PROPERTY BUILDSYSTEM_TARGETS)
 add_dependencies(b70-decode ${ALL_KERNELS} ${PF_KERNELS})
 
+# b70-visiond: the vision sidecar daemon (docs/19-vision-sidecar.md). No kernels and no tokenizer:
+# it is the socket, the handshake and the encoder behind them.
+add_executable(b70-visiond b70_visiond.cc)
+target_include_directories(b70-visiond PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(b70-visiond PRIVATE b70_vision)
+
 if(B70_TOKENIZER_ENABLED)
   add_executable(b70-serve b70_serve.cc)
   target_include_directories(b70-serve PRIVATE ${CMAKE_SOURCE_DIR}/src)

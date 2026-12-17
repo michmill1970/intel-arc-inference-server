@@ -1,0 +1,197 @@
+// The sidecar end to end: spawn the b70-visiond binary (--fake, no card), drive it with the client,
+// and check what comes back - handshake fields, feature rows byte for byte, the feature cache, the
+// daemon's refusals, and the two recovery paths (a client that said bye and a daemon that died).
+// argv[1] is the daemon binary ($<TARGET_FILE:b70-visiond>).
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <span>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "check.h"
+#include "l0/context.h"
+#include "server/sha256.h"
+#include "vision/client.h"
+
+namespace {
+
+std::vector<char*> cstrings(const std::vector<std::string>& v) {
+  std::vector<char*> out;
+  for (const auto& s : v) out.push_back(const_cast<char*>(s.c_str()));
+  out.push_back(nullptr);
+  return out;
+}
+
+pid_t spawn_background(const std::string& binary, const std::vector<std::string>& args) {
+  const pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    auto argv = cstrings(args);
+    execv(argv[0], argv.data());
+    std::_Exit(127);
+  }
+  return pid;
+}
+
+struct Run {
+  int code = -1;
+  std::string out;  // stdout+stderr
+};
+
+// The daemon to completion with its output collected - the refusals exit by themselves.
+Run run_to_end(const std::string& binary, const std::vector<std::string>& args) {
+  int fds[2];
+  CHECK(pipe(fds) == 0);
+  const pid_t pid = fork();
+  CHECK(pid >= 0);
+  if (pid == 0) {
+    close(fds[0]);
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    auto argv = cstrings(args);
+    execv(argv[0], argv.data());
+    std::_Exit(127);
+  }
+  close(fds[1]);
+  Run r;
+  char buf[4096];
+  ssize_t n;
+  while ((n = ::read(fds[0], buf, sizeof buf)) > 0) r.out.append(buf, static_cast<size_t>(n));
+  close(fds[0]);
+  int status = 0;
+  CHECK(waitpid(pid, &status, 0) == pid);
+  r.code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  return r;
+}
+
+// Wait for the daemon to accept: connect is retried until the greeting lands (or five seconds pass).
+std::unique_ptr<vision::SidecarClient> connect_ready(const std::string& path) {
+  for (int try_no = 0; try_no < 100; ++try_no) {
+    try {
+      return std::make_unique<vision::SidecarClient>(path);
+    } catch (const std::system_error&) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+  }
+  std::fprintf(stderr, "the daemon never came up on %s\n", path.c_str());
+  std::exit(1);
+}
+
+std::span<const uint8_t> bytes_of(const std::string& s) {
+  return {reinterpret_cast<const uint8_t*>(s.data()), s.size()};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CHECK(argc == 2);
+  const std::string binary = argv[1];
+  const std::string sock = std::string("/tmp/b70-visiond-test-") + std::to_string(::getpid()) + ".sock";
+
+  // Refusals, before any socket is needed.
+  {
+    Run r = run_to_end(binary, {binary, "--fake"});
+    CHECK_EQ(r.code, 1);
+    CHECK(r.out.find("--socket PATH is required") != std::string::npos);
+  }
+  {
+    Run r = run_to_end(binary, {binary, "--device", "x", "--socket", sock});
+    CHECK_EQ(r.code, 1);
+    CHECK(r.out.find("--device: not a number: x") != std::string::npos);
+  }
+  {
+    Run r = run_to_end(binary, {binary, "--nope", "--socket", sock});
+    CHECK_EQ(r.code, 1);
+    CHECK(r.out.find("unknown flag --nope") != std::string::npos);
+  }
+  // An out-of-range card is named at startup, with the visible count - only where a driver answers
+  // (a machine without one has no card numbers to get wrong; the same line prints its driver error).
+  try {
+    const uint32_t n = l0::Context::gpu_count();
+    Run r = run_to_end(binary, {binary, "--socket", sock, "--device", std::to_string(n + 99)});
+    CHECK_EQ(r.code, 1);
+    CHECK(r.out.find("--device " + std::to_string(n + 99)) != std::string::npos);
+    CHECK(r.out.find("out of range") != std::string::npos);
+  } catch (const std::exception& e) {
+    std::printf("device checks skipped: %s\n", e.what());
+  }
+
+  // The happy path against the stand-in encoder.
+  pid_t daemon = spawn_background(binary, {binary, "--socket", sock, "--fake"});
+  auto client = connect_ready(sock);
+  CHECK_EQ(client->handshake().protocol, vision::kProtocol);
+  CHECK_EQ(client->handshake().device_name, std::string("fake"));
+  CHECK_EQ(client->handshake().device_index, 0u);
+  CHECK_EQ(client->handshake().encoder.name, std::string("fake"));
+  CHECK_EQ(client->handshake().encoder.hidden, 64u);
+  CHECK_EQ(client->handshake().encoder.merge, 2u);
+
+  const std::string image = "the first image";
+  auto r1 = client->encode(bytes_of(image));
+  CHECK_EQ(r1.grid_t, 1u);
+  CHECK_EQ(r1.grid_h, 4u);
+  CHECK_EQ(r1.grid_w, 4u);
+  CHECK(r1.features.size() == 4u * 64u);  // 16 cells / 2x2 merge, 64 bf16 columns
+  CHECK(r1.digest == server::sha256(image.data(), image.size()));
+  CHECK(!r1.cache_hit);
+  auto r2 = client->encode(bytes_of(image));
+  CHECK(r2.cache_hit);
+  CHECK(r2.features == r1.features);  // the same bytes, byte for byte
+  auto r3 = client->encode(bytes_of("a second image"));
+  CHECK(!r3.cache_hit);
+  CHECK(r3.digest != r1.digest);
+  CHECK(r3.features != r1.features);
+
+  // The LRU holds eight: nine distinct images and the first one is gone, and the daemon is still fine.
+  for (int i = 0; i < 8; ++i) client->encode(bytes_of("image " + std::to_string(i)));
+  CHECK(!client->encode(bytes_of(image)).cache_hit);
+  CHECK(client->ping());
+
+  // A client that is done says bye; the daemon keeps listening, and reconnecting greets it afresh.
+  client->bye();
+  client->reconnect();
+  CHECK(client->encode(bytes_of(image)).features == r1.features);
+
+  // A peer that speaks garbage is dropped, and the real client does not notice.
+  {
+    const int raw = vision::Connection::connect_to(sock);
+    const uint8_t junk[20] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    CHECK(::write(raw, junk, sizeof junk) == static_cast<ssize_t>(sizeof junk));
+    ::close(raw);
+  }
+  CHECK(client->ping());
+  CHECK(client->encode(bytes_of(image)).features == r1.features);
+
+  // A daemon that died: ping says so, encode says so, and the one that comes back answers again.
+  int dstat = 0;
+  CHECK(kill(daemon, SIGKILL) == 0);
+  CHECK(waitpid(daemon, &dstat, 0) == daemon);
+  CHECK(!client->ping());
+  bool threw = false;
+  try {
+    client->encode(bytes_of(image));
+  } catch (const std::runtime_error&) {
+    threw = true;
+  }
+  CHECK(threw);
+  daemon = spawn_background(binary, {binary, "--socket", sock, "--fake"});
+  client->reconnect();
+  CHECK(client->encode(bytes_of(image)).features == r1.features);
+  client->bye();
+  // The last daemon goes with SIGTERM, like any supervised process.
+  CHECK(kill(daemon, SIGTERM) == 0);
+  CHECK(waitpid(daemon, &dstat, 0) == daemon);
+  CHECK(WIFSIGNALED(dstat) && WTERMSIG(dstat) == SIGTERM);
+
+  std::printf("vision_sidecar_test ok\n");
+  return 0;
+}
